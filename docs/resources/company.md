@@ -32,7 +32,7 @@ resource "paperclip_company" "acme" {
 ### Optional
 
 - `archive_on_destroy` (Boolean) Whether to archive the company on destroy rather than hard-deleting it. Defaults to true.
-- `default_responsible_user_id` (String) Optional default responsible user identifier.
+- `default_responsible_user_id` (String) Default responsible user identifier. When omitted, Paperclip selects the owner on creation.
 - `description` (String) Optional company description.
 - `feedback_data_sharing_enabled` (Boolean) Whether feedback data sharing is enabled for the company.
 - `interaction_resolver_governance` (String) Interaction resolver governance policy configuration as a JSON object.

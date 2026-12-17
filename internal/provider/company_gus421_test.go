@@ -1073,4 +1073,47 @@ func TestCompanyImportZeroChangePlan(t *testing.T) {
 	}
 }
 
-
+func TestCompanyAdoptsServerAssignedResponsibleUser(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if _, ok := body["defaultResponsibleUserId"]; ok {
+			t.Error("unexpected responsible user in request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c","name":"Example","status":"active","defaultResponsibleUserId":"owner"}`))
+	}))
+	defer server.Close()
+	r := NewPaperclipCompanyResource().(*PaperclipCompanyResource)
+	schema := configureTestResource(t, server.URL, r)
+	attr := schema.Attributes["default_responsible_user_id"]
+	if !attr.IsOptional() || !attr.IsComputed() {
+		t.Fatal("omitted owner must allow a server default")
+	}
+	plan := tfsdk.Plan{Schema: schema}
+	m := PaperclipCompanyResourceModel{Name: types.StringValue("Example"), DefaultResponsibleUserID: types.StringUnknown()}
+	if d := plan.Set(ctx, &m); d.HasError() {
+		t.Fatal(d)
+	}
+	created := resource.CreateResponse{State: tfsdk.State{Schema: schema}}
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, &created)
+	if created.Diagnostics.HasError() {
+		t.Fatal(created.Diagnostics)
+	}
+	updated := resource.UpdateResponse{State: tfsdk.State{Schema: schema}}
+	r.Update(ctx, resource.UpdateRequest{State: created.State, Plan: plan}, &updated)
+	if updated.Diagnostics.HasError() {
+		t.Fatal(updated.Diagnostics)
+	}
+	for _, state := range []tfsdk.State{created.State, updated.State} {
+		if d := state.Get(ctx, &m); d.HasError() {
+			t.Fatal(d)
+		}
+		if m.DefaultResponsibleUserID.ValueString() != "owner" {
+			t.Fatal("server default lost")
+		}
+	}
+}
