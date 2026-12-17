@@ -110,7 +110,8 @@ func (r *PaperclipCompanyResource) Schema(ctx context.Context, req resource.Sche
 				},
 			},
 			"default_responsible_user_id": schema.StringAttribute{
-				Description: "Optional default responsible user identifier.",
+				Description: "Default responsible user identifier. When omitted, Paperclip selects the owner on creation.",
+				Computed:    true,
 				Optional:    true,
 			},
 			"require_board_approval_for_new_agents": schema.BoolAttribute{
@@ -339,10 +340,12 @@ func (r *PaperclipCompanyResource) Update(ctx context.Context, req resource.Upda
 		patch["status"] = plan.Status.ValueString()
 	}
 
-	if !plan.DefaultResponsibleUserID.IsNull() {
-		patch["defaultResponsibleUserId"] = plan.DefaultResponsibleUserID.ValueString()
-	} else if !state.DefaultResponsibleUserID.IsNull() {
-		patch["defaultResponsibleUserId"] = nil
+	if !plan.DefaultResponsibleUserID.IsUnknown() {
+		if !plan.DefaultResponsibleUserID.IsNull() {
+			patch["defaultResponsibleUserId"] = plan.DefaultResponsibleUserID.ValueString()
+		} else if !state.DefaultResponsibleUserID.IsNull() {
+			patch["defaultResponsibleUserId"] = nil
+		}
 	}
 
 	patch["requireBoardApprovalForNewAgents"] = plan.RequireBoardApprovalForNewAgents.ValueBool()
