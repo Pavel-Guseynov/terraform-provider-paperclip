@@ -68,6 +68,8 @@ type Client struct {
 	managedOwners         map[string]string
 	plannedStdioTemplates map[[2]string]bool
 
+	deletedRoutineTriggers sync.Map // IDs successfully deleted by this client
+
 	credMu                 sync.RWMutex
 	mintedTokens           map[string]string // keyID -> token
 	deliveredTokens        map[string]bool   // keyID -> true (delivery confirmed)
