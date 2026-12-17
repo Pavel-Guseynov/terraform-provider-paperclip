@@ -241,3 +241,77 @@ func TestRoutineWebhookStagingAndCredentialCleanup(t *testing.T) {
 		t.Fatal("already deleted webhook failed cleanup", err)
 	}
 }
+
+func TestArchiveAfterTriggerDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		deleteIDs   []string
+		wantSuccess bool
+	}{
+		{"both", []string{"a", "b"}, true},
+		{"foreign deletion", []string{"a"}, false},
+		{"edited", []string{"a", "b"}, false},
+		{"gap", []string{"a", "b"}, false},
+		{"truncated", []string{"a", "b"}, false},
+		{"unavailable", []string{"a", "b"}, false},
+		{"second conflict", []string{"a", "b"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bases []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodDelete:
+					w.WriteHeader(http.StatusNoContent)
+				case http.MethodPatch:
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					bases = append(bases, body["baseRevisionId"])
+					if body["status"] != "archived" || body["baseRevisionId"] != "r3" || tc.name == "second conflict" {
+						w.WriteHeader(409)
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":"routine","latestRevisionId":"r4"}`))
+				case http.MethodGet:
+					if r.URL.Path != "/api/routines/routine/revisions" || tc.name == "unavailable" {
+						http.NotFound(w, r)
+						return
+					}
+					history := []string{
+						`{"id":"r3","routineId":"routine","revisionNumber":3,"snapshot":{"version":1,"routine":{"title":"Daily"},"triggers":[]}}`,
+						`{"id":"r2","routineId":"routine","revisionNumber":2,"snapshot":{"version":1,"routine":{"title":"Daily"},"triggers":[{"id":"b"}]}}`,
+						`{"id":"r1","routineId":"routine","revisionNumber":1,"snapshot":{"version":1,"routine":{"title":"Daily"},"triggers":[{"id":"a"},{"id":"b"}]}}`,
+					}
+					switch tc.name {
+					case "edited":
+						history[1] = strings.Replace(history[1], "Daily", "Edited", 1)
+					case "gap":
+						history[0] = strings.Replace(history[0], ":3", ":4", 1)
+					case "truncated":
+						history = history[:2]
+					}
+					_, _ = w.Write([]byte("[" + strings.Join(history, ",") + "]"))
+				}
+			}))
+			defer server.Close()
+			c, _ := NewClient(server.URL, "")
+			for _, id := range tc.deleteIDs {
+				if err := c.DeleteRoutineTrigger(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := c.ArchiveRoutine(t.Context(), "routine", "r1")
+			if (err == nil) != tc.wantSuccess || (err != nil && !errors.Is(err, ErrConflict)) {
+				t.Fatalf("unexpected result %v", err)
+			}
+			want := "r1"
+			if tc.wantSuccess || tc.name == "second conflict" {
+				want = "r1,r3"
+			}
+			if strings.Join(bases, ",") != want {
+				t.Fatalf("archive attempts %v, want %s", bases, want)
+			}
+		})
+	}
+}

@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 )
 
 // Routine reads use the native detail endpoint, including its trigger list.
@@ -99,7 +101,11 @@ func (c *Client) UpdateRoutineTrigger(ctx context.Context, id string, input map[
 }
 
 func (c *Client) DeleteRoutineTrigger(ctx context.Context, id string) error {
-	return c.paperclipRequest(ctx, http.MethodDelete, "/api/routine-triggers/"+url.PathEscape(id), nil, nil)
+	err := c.paperclipRequest(ctx, http.MethodDelete, "/api/routine-triggers/"+url.PathEscape(id), nil, nil)
+	if err == nil {
+		c.deletedRoutineTriggers.Store(id, struct{}{})
+	}
+	return err
 }
 
 // There is no GET /routine-triggers/:id. Resolve exact identity from the
@@ -181,4 +187,61 @@ func (c *Client) MintRoutineWebhook(ctx context.Context, routineID, name, signin
 	}
 	c.RegisterRoutineWebhook(result.Trigger.ID, result.SecretMaterial.Secret, name, routineID)
 	return &result.Trigger, result.SecretMaterial.Secret, nil
+}
+
+type routineRevision struct {
+	ID        string `json:"id"`
+	RoutineID string `json:"routineId"`
+	Number    int    `json:"revisionNumber"`
+	Snapshot  struct {
+		Version  int              `json:"version"`
+		Routine  map[string]any   `json:"routine"`
+		Triggers []map[string]any `json:"triggers"`
+	} `json:"snapshot"`
+}
+
+// ArchiveRoutine keeps the planned revision as the optimistic lock. Removing
+// child triggers advances that revision, but DELETE returns no revision ID.
+// Retry once only if every intervening revision is one of our deletions.
+func (c *Client) ArchiveRoutine(ctx context.Context, id, base string) error {
+	archive := func(revision string) error {
+		_, err := c.UpdateRoutine(ctx, id, map[string]any{"status": "archived", "baseRevisionId": revision})
+		return err
+	}
+	err := archive(base)
+	if !errors.Is(err, ErrConflict) {
+		return err
+	}
+	var history []routineRevision
+	if e := c.paperclipRequest(ctx, http.MethodGet, "/api/routines/"+url.PathEscape(id)+"/revisions", nil, &history); e != nil {
+		return err
+	}
+	// History is newest first and bounded. Fail closed if the base fell off.
+	for i := 1; i < len(history); i++ {
+		newer, older := history[i-1], history[i]
+		if newer.RoutineID != id || older.RoutineID != id || newer.ID == "" || older.ID == "" || newer.Number != older.Number+1 || !c.onlyDeletedTrigger(older, newer) {
+			return err
+		}
+		if older.ID == base {
+			return archive(history[0].ID)
+		}
+	}
+	return err
+}
+
+func (c *Client) onlyDeletedTrigger(older, newer routineRevision) bool {
+	a, b := older.Snapshot, newer.Snapshot
+	if a.Version != 1 || b.Version != 1 || len(a.Routine) == 0 || !reflect.DeepEqual(a.Routine, b.Routine) || b.Triggers == nil || len(a.Triggers) != len(b.Triggers)+1 {
+		return false
+	}
+	// Paperclip orders both snapshots by creation time and ID.
+	for i, trigger := range a.Triggers {
+		if i < len(b.Triggers) && reflect.DeepEqual(trigger, b.Triggers[i]) {
+			continue
+		}
+		id, _ := trigger["id"].(string)
+		_, ours := c.deletedRoutineTriggers.Load(id)
+		return id != "" && ours && reflect.DeepEqual(a.Triggers[i+1:], b.Triggers[i:])
+	}
+	return false
 }

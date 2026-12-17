@@ -374,7 +374,7 @@ func (r *PaperclipRoutineResource) Delete(ctx context.Context, req resource.Dele
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	_, err := r.client.UpdateRoutine(ctx, m.ID.ValueString(), map[string]interface{}{"status": "archived", "baseRevisionId": m.RevisionID.ValueString()})
+	err := r.client.ArchiveRoutine(ctx, m.ID.ValueString(), m.RevisionID.ValueString())
 	if err != nil && !errors.Is(err, client.ErrNotFound) {
 		resp.Diagnostics.AddError("Error archiving Paperclip routine", err.Error())
 	}
